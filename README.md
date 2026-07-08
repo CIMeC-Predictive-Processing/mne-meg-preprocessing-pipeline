@@ -141,8 +141,7 @@ derivatives/mne-preprocessing/sub-XX/ses-YYYYMMDD/reports/
 
 ## Notes For Reuse
 
-- Review bad channels and ICA components for each new dataset.
-- The example ICA exclusions in `config.toml` are not universal defaults.
-- The current pipeline is BIDS-oriented, but it is not a complete BIDS
+- Change `config.toml` variables.
+- The current pipeline is BIDS-oriented, but not yet BIDS (e.g. missing .tsv and task info)
   conversion workflow for all experiment files.
 - Do not commit raw FIF, EDF, MAT, or derivative files to GitHub.
