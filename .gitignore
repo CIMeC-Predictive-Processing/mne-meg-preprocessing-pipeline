@@ -1,0 +1,15 @@
+.DS_Store
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+
+# Raw and derived MEG data are too large and sensitive for GitHub.
+sub-*/
+sub-emptyroom/
+sourcedata/
+derivatives/
+
+# Extra safety for large/raw acquisition and experiment files.
+*.fif
+*.edf
+*.mat

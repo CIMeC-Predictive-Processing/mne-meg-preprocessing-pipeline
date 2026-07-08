@@ -1,0 +1,14 @@
+{
+  "Name": "DAD MNE preprocessing pipeline example",
+  "BIDSVersion": "1.11.1",
+  "DatasetType": "raw",
+  "Authors": [
+    "DAD lab"
+  ],
+  "GeneratedBy": [
+    {
+      "Name": "MNE-Python preprocessing example notebooks",
+      "Description": "Teaching-oriented preprocessing pipeline using MaxFilter, artefact annotation, and ICA."
+    }
+  ]
+}
