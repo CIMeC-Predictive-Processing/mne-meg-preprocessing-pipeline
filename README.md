@@ -1,9 +1,10 @@
 # MNE MEG Preprocessing Pipeline
 
 Example MNE-Python preprocessing pipeline for MEG data in a BIDS-oriented
-folder layout. The pipeline is written as paired Jupyter notebooks and Python
-scripts so users can either step through the workflow interactively or run the
-same processing from scripts.
+folder layout. The pipeline is heavily based on the FLUX pipeline (Ferrante et al., 2022)
+and adapted to our lab’s preprocessing experience. It contains paired
+Jupyter notebooks and Python scripts so users can either step through the
+workflow interactively or run the same processing from scripts.
 
 Raw data and derivatives are intentionally excluded from GitHub.
 In the local cluster copy, example data for two subjects are available under:
@@ -145,3 +146,7 @@ derivatives/mne-preprocessing/sub-XX/ses-YYYYMMDD/reports/
 - The current pipeline is BIDS-oriented, but not yet BIDS (e.g. missing .tsv and task info)
   conversion workflow for all experiment files.
 - Do not commit raw FIF, EDF, MAT, or derivative files to GitHub.
+
+## References
+Ferrante, O., Liu, L., Minarik, T., Gorska, U., Ghafari, T., Luo, H., & Jensen, O. (2022). FLUX: A pipeline for MEG analysis. NeuroImage, 253, 119047.
+
