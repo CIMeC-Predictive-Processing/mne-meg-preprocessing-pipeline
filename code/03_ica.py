@@ -300,6 +300,12 @@ fig = ica.plot_sources(
 )
 add_figures_to_report(fig, "ICA source time courses", "ICA review")
 
+# Use native interactive Qt window
+mne.viz.set_browser_backend("qt")
+
+# This opens an interactive window where you can scroll through all time points
+fig = ica.plot_sources(raw_resmpl_all, title="ICA components", block=True)
+mne.viz.set_browser_backend("matplotlib")
 
 # %%
 # -----------------------------------------------------------------------------
