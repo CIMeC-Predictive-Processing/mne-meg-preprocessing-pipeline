@@ -69,6 +69,7 @@ import numpy as np
 import mne
 from mne.preprocessing import annotate_muscle_zscore
 import matplotlib.pyplot as plt
+from qtpy.QtWidgets import QApplication
 
 
 # %%
@@ -277,15 +278,34 @@ manual_plot_scalings = dict(
     misc=1.0,
 )
 
-manual_raw.plot(
+# Add custom descriptions to the figure's annotation state
+custom_labels = ["BAD_blink", "BAD_eye_movement"]
+
+# 1. Attach placeholder annotations to populate the labels automatically
+placeholders = mne.Annotations(
+    onset=[0] * len(custom_labels),
+    duration=[0] * len(custom_labels),
+    description=custom_labels,
+)
+manual_raw.set_annotations(manual_raw.annotations + placeholders)
+
+fig = manual_raw.plot(
     picks=manual_plot_channels,
     n_channels=len(manual_plot_channels),
     duration=20,
     scalings=manual_plot_scalings,
     remove_dc=True,
-    block=True,
+    block=False, #FB, previously true, changed to False to allow script to continue after plot is closed
 )
 
+# 3. Toggle annotation mode on the browser object
+fig._toggle_annotation_fig()
+
+# 4. Spin the Qt event loop until you close the plot window
+app = QApplication.instance()
+if app is None:
+    app = QApplication([])
+app.exec_()
 
 # %%
 # -----------------------------------------------------------------------------
@@ -445,7 +465,16 @@ print(raw1.annotations)
 # combined event, manual eye, and muscle annotations before saving.
 
 mne.viz.set_browser_backend("qt")
-raw1.plot(start=50, block=True)
+fig2 = raw1.plot(start=50, block=False)
+
+# 3. Toggle annotation mode on the browser object
+fig2._toggle_annotation_fig()
+
+# 4. Spin the Qt event loop until you close the plot window
+app = QApplication.instance()
+if app is None:
+    app = QApplication([])
+app.exec_()
 
 
 # %%
@@ -459,8 +488,17 @@ mne.viz.set_browser_backend("qt")
 
 scl = dict(misc=1.0)
 eye_picks = mne.pick_channels(raw1.ch_names, include=eye_tracker_channels)
-raw1.plot(picks=eye_picks, scalings=scl, start=50, block=True)
+fig3 = raw1.plot(picks=eye_picks, scalings=scl, start=50, block=False)
 
+
+# 3. Toggle annotation mode on the browser object
+fig3._toggle_annotation_fig()
+
+# 4. Spin the Qt event loop until you close the plot window
+app = QApplication.instance()
+if app is None:
+    app = QApplication([])
+app.exec_()
 
 # %%
 # -----------------------------------------------------------------------------
