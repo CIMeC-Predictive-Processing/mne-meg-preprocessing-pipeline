@@ -54,9 +54,10 @@ import matplotlib
 # Use a non-interactive backend so figures can be captured into the report when
 # the script is run outside a notebook session.
 matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import mne
-
+mne.viz.set_browser_backend("matplotlib")
 
 # %%
 # -----------------------------------------------------------------------------
@@ -194,6 +195,7 @@ for raw_file, raw in raws.items():
         calibration=str(calibration_file),
         return_scores=True,
         verbose=True,
+        coord_frame = config.get("coord_frame", "meg")
     )
 
     detected_bads[raw_file] = {
@@ -269,7 +271,7 @@ if example_bad_channels:
     temp_psd = raw_bad_preview.compute_psd(
         method="welch",
         fmin=1,
-        fmax=60,
+        fmax=200,
         n_fft=min(n_fft, raw_bad_preview.n_times),
         n_overlap=min(int(n_fft / 2), max(raw_bad_preview.n_times - 1, 0)),
     )
@@ -319,14 +321,18 @@ for raw_file, raw in raws.items():
 head_origin_dev = {}
 
 for raw_file in raw_files:
-    dev_head_t = raws[raw_file].info.get("dev_head_t")
-    if dev_head_t is None:
-        raise RuntimeError(f"Missing dev_head_t for {raw_file.name}")
-
-    # info["dev_head_t"] maps device -> head. Invert it so the translation is
-    # the head origin expressed in device coordinates.
+    # Check and set identity transform if dev_head_t is missing
+    if raws[raw_file].info.get("dev_head_t") is None:
+        #Added by FB
+        raws[raw_file].info['dev_head_t'] = mne.transforms.Transform('meg', 'head', np.eye(4))
+        origin=(0., 0., 0.)
+    
+    dev_head_t = raws[raw_file].info["dev_head_t"]
+        # info["dev_head_t"] maps device -> head. Invert it so the translation is
+        # the head origin expressed in device coordinates.
     head_dev_t = mne.transforms.invert_transform(dev_head_t)
     head_origin_dev[raw_file] = head_dev_t["trans"][:3, 3]
+    origin=head_origin_dev[raw_file] #Added by FB
 
 head_positions = np.vstack([head_origin_dev[raw_file] for raw_file in raw_files])
 mean_head_position = head_positions.mean(axis=0)
@@ -347,7 +353,6 @@ for raw_file in raw_files:
 print("\nCommon destination run:", destination_file.name)
 print(destination)
 
-
 # %%
 # -----------------------------------------------------------------------------
 # Maxwell filtering per acquisition run
@@ -358,56 +363,60 @@ print(destination)
 raws_sss = {}
 for raw_file, raw in raws.items():
     print(f"\nApplying Maxwell filtering to {raw_file.name}")
-    raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
-        raw,
-        cross_talk=str(crosstalk_file),
-        calibration=str(calibration_file),
-        destination=destination,
-        st_duration=None,
-        st_correlation=0.98,
-        verbose=True,
+    if config.get("coord_frame", "meg") == "head":
+        raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
+            raw,
+            cross_talk=str(crosstalk_file),
+            calibration=str(calibration_file),
+            destination=destination,
+            st_duration=None,
+            st_correlation=0.98,
+            verbose=True,
+            origin=origin,
+            coord_frame = config.get("coord_frame", "meg")
+            )
+    else:
+        raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
+            raw,
+            cross_talk=str(crosstalk_file),
+            calibration=str(calibration_file),
+            st_duration=None,
+            st_correlation=0.98,
+            verbose=True,
+            origin=origin,
+            coord_frame = config.get("coord_frame", "meg")
+            )
+    # %%
+    # -----------------------------------------------------------------------------
+    # Report each-run raw power spectrum
+    # -----------------------------------------------------------------------------
+    # This replaces the notebook's inline ``%matplotlib inline`` PSD display for each acquisition run.
+    fig = raws[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws[raw_file].n_times)).plot(
+        show=False
     )
+    report.add_figure(
+        fig,
+        title=f"Raw spectra before Maxwell filtering - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
-print("\nFinished Maxwell filtering for all runs.")
+    # %%
+    # -----------------------------------------------------------------------------
+    # Report Maxwell-filtered power spectrum
+    # -----------------------------------------------------------------------------
+    # Capture the post-SSS PSD so the report contains the before/after comparison
+    # that was previously inspected inline in the notebook.
 
-
-# %%
-# -----------------------------------------------------------------------------
-# Report first-run raw power spectrum
-# -----------------------------------------------------------------------------
-# This replaces the notebook's inline ``%matplotlib inline`` PSD display for the
-# first raw acquisition run.
-
-first_raw = raws[first_raw_file]
-fig = first_raw.compute_psd(fmax=60, n_fft=min(1000, first_raw.n_times)).plot(
-    show=False
-)
-report.add_figure(
-    fig,
-    title=f"Raw spectra before Maxwell filtering - {first_raw_file.name}",
-    section="PSD comparison",
-)
-plt.close(fig)
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Report first-run Maxwell-filtered power spectrum
-# -----------------------------------------------------------------------------
-# Capture the post-SSS PSD so the report contains the before/after comparison
-# that was previously inspected inline in the notebook.
-
-first_sss = raws_sss[first_raw_file]
-fig = first_sss.compute_psd(fmax=60, n_fft=min(1000, first_sss.n_times)).plot(
-    show=False
-)
-report.add_figure(
-    fig,
-    title=f"Maxwell-filtered spectra - {first_raw_file.name}",
-    section="PSD comparison",
-)
-plt.close(fig)
-
+    fig = raws_sss[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws_sss[raw_file].n_times)).plot(
+        show=False
+    )
+    report.add_figure(
+        fig,
+        title=f"Maxwell-filtered spectra - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
 # %%
 # -----------------------------------------------------------------------------
@@ -417,10 +426,33 @@ plt.close(fig)
 # ``desc-maxfilter`` label and is saved under the configured derivatives root.
 
 for raw_file, raw_sss in raws_sss.items():
+    # Added by FB
+    print(f"\nApplying Notch filtering at 50 Hz to {raw_file.name}")
+    raw_sss.notch_filter(
+    freqs=50,
+    n_jobs=1,
+    method='spectrum_fit', #added by FB
+    )
     output_file = sss_files[raw_file]
     raw_sss.save(output_file, overwrite=True)
-    print("Saved", output_file)
+    print("Saved", output_file)    
 
+    # %% Added by FB to show notched data
+    # -----------------------------------------------------------------------------
+    # Report Notched power spectrum
+    # -----------------------------------------------------------------------------
+    # Capture the post-Notch PSD so the report contains the before/after comparison
+    # that was previously inspected inline in the notebook.
+
+    fig = raws_sss[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws_sss[raw_file].n_times)).plot(
+        show=False
+    )
+    report.add_figure(
+        fig,
+        title=f"Notched-filtered spectra - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
 # %%
 # -----------------------------------------------------------------------------
