@@ -19,14 +19,18 @@ Manual eye-annotation workflow
 The script intentionally opens MNE raw-browser windows for manual annotation
 and inspection, matching the notebook workflow:
 
-1. Set ``annotation.manual_annotation_run_index`` in ``config.toml`` to the run
-   that should be reviewed.
-2. Run the script and use the first browser window to mark intervals whose
-   labels start with ``BAD_blink`` or ``BAD_eye_movement``.
-3. Close the browser window. The script saves only those manual eye annotations
-   under the configured derivative dataset's ``manual_eye`` folder.
-4. Repeat for every run before running the final batch step with
-   ``skip_manual_eye_ann = False``.
+1. Set ``annotation.manual_annotation_run_index`` in ``config.toml`` to the
+   run(s) that should be reviewed. This can be a single integer (e.g. ``3``)
+   or a list of integers (e.g. ``[0, 1, 2, 3]``) to review several runs in one
+   pass — a new browser window opens for each run in turn as soon as the
+   previous one is closed.
+2. Run the script. In each browser window, mark intervals whose labels start
+   with ``BAD_blink`` or ``BAD_eye_movement``.
+3. Close a browser window to save that run's manual eye annotations and move
+   on to the next configured run. The updated annotations remain in that
+   run's raw object only for the duration of its own loop iteration.
+4. Repeat until every run has been manually reviewed at least once before
+   running the final batch step with ``skip_manual_eye_ann = False``.
 
 Inputs
 ------
@@ -41,7 +45,8 @@ Annotated FIF files and annotation CSV files are written per run:
     <ROOT>/derivatives/mne-preprocessing/sub-<subject>/ses-<session>/meg/*_desc-annotated_meg.fif
     <ROOT>/derivatives/mne-preprocessing/sub-<subject>/ses-<session>/meg/*_desc-annotations.csv
 
-Manual blink and eye-movement annotation files are written separately:
+Manual blink and eye-movement annotation files are written separately, one
+per manually reviewed run:
 
     <ROOT>/derivatives/mne-preprocessing/sub-<subject>/ses-<session>/meg/manual_eye/*_desc-manualeye-annot.fif
 
@@ -222,15 +227,26 @@ if missing_eye_channels:
 # when a run has not been manually reviewed for eye artefacts.
 skip_manual_eye_ann = bool(config["annotation"]["skip_manual_eye_ann"])
 
-# Select the run to inspect manually. Use 0 for the first MaxFiltered run,
-# 1 for the second run, and so on.
-manual_annotation_run_index = int(config["annotation"]["manual_annotation_run_index"])
-if manual_annotation_run_index >= len(maxfilter_files):
+# Select the run(s) to inspect manually. This accepts either a single integer
+# (e.g. 3) or a list of integers (e.g. [0, 1, 2, 3]) in config.toml. Use 0 for
+# the first MaxFiltered run, 1 for the second run, and so on. When several
+# runs are configured, a browser window opens for each one in turn.
+_manual_annotation_config = config["annotation"]["manual_annotation_run_index"]
+if isinstance(_manual_annotation_config, int):
+    manual_annotation_run_indices = [_manual_annotation_config]
+else:
+    manual_annotation_run_indices = list(_manual_annotation_config)
+
+invalid_manual_indices = [
+    idx for idx in manual_annotation_run_indices if idx >= len(maxfilter_files) or idx < 0
+]
+if invalid_manual_indices:
     raise IndexError(
-        "annotation.manual_annotation_run_index is outside the configured run list."
+        "annotation.manual_annotation_run_index contains indices outside the "
+        f"configured run list: {invalid_manual_indices}"
     )
-manual_file = maxfilter_files[manual_annotation_run_index]
-manual_raw = mne.io.read_raw_fif(manual_file, preload=True, verbose=True)
+
+manual_files = [maxfilter_files[idx] for idx in manual_annotation_run_indices]
 
 # Frontal sensors are useful context because ocular artefacts are strongest at
 # the front of the helmet. These Neuromag sensor groups are intentionally broad
@@ -243,73 +259,28 @@ frontal_meg_prefixes = (
     "MEG051", "MEG052", "MEG053", "MEG054",
 )
 frontal_meg_channels = [
-    ch for ch in manual_raw.ch_names
+    ch for ch in raw1.ch_names
     if ch.startswith(frontal_meg_prefixes)
 ]
 if not frontal_meg_channels:
     frontal_meg_channels = [
-        manual_raw.ch_names[pick]
-        for pick in mne.pick_types(manual_raw.info, meg=True, eeg=False, stim=False, misc=False)
+        raw1.ch_names[pick]
+        for pick in mne.pick_types(raw1.info, meg=True, eeg=False, stim=False, misc=False)
     ][:30]
 
 manual_plot_channels = frontal_meg_channels + eye_tracker_channels
 manual_eye_annotation_prefixes = ("BAD_blink", "BAD_eye_movement")
 
-print("Selected run:", manual_annotation_run_index, manual_file.name)
-print("Manual eye annotations will be saved to:")
-print("  ", manual_eye_annotation_files[manual_file])
+print("Runs selected for manual review:", manual_annotation_run_indices)
+for manual_file in manual_files:
+    print("  ", manual_file.name, "->", manual_eye_annotation_files[manual_file])
 print("Channels shown in the interactive browser:", len(manual_plot_channels))
 print("Eye-tracker channels:", eye_tracker_channels)
 
 
 # %%
 # -----------------------------------------------------------------------------
-# Interactive manual blink and eye-movement annotation
-# -----------------------------------------------------------------------------
-# This replaces the notebook's ``%matplotlib qt`` magic with explicit MNE browser
-# usage. Close the browser after adding or editing BAD_blink and
-# BAD_eye_movement annotations; the updated annotations remain in manual_raw.
-
-mne.viz.set_browser_backend("qt")
-
-manual_plot_scalings = dict(
-    mag="auto",
-    grad="auto",
-    misc=1.0,
-)
-
-# Add custom descriptions to the figure's annotation state
-custom_labels = ["BAD_blink", "BAD_eye_movement"]
-
-# 1. Attach placeholder annotations to populate the labels automatically
-placeholders = mne.Annotations(
-    onset=[0] * len(custom_labels),
-    duration=[0] * len(custom_labels),
-    description=custom_labels,
-)
-manual_raw.set_annotations(manual_raw.annotations + placeholders)
-
-fig = manual_raw.plot(
-    picks=manual_plot_channels,
-    n_channels=len(manual_plot_channels),
-    duration=20,
-    scalings=manual_plot_scalings,
-    remove_dc=True,
-    block=False, #FB, previously true, changed to False to allow script to continue after plot is closed
-)
-
-# 3. Toggle annotation mode on the browser object
-fig._toggle_annotation_fig()
-
-# 4. Spin the Qt event loop until you close the plot window
-app = QApplication.instance()
-if app is None:
-    app = QApplication([])
-app.exec_()
-
-# %%
-# -----------------------------------------------------------------------------
-# Save manual eye annotations for the selected run
+# Save manual eye annotations for one run
 # -----------------------------------------------------------------------------
 # Only manual blink and eye-movement annotations are exported here. Existing
 # acquisition annotations stay in the raw object and are not duplicated into the
@@ -386,13 +357,98 @@ def load_manual_eye_annotations(maxfilter_file, raw, *, allow_missing=False):
     )
 
 
-manual_eye_annotations = extract_manual_eye_annotations(manual_raw)
-manual_eye_annotation_file = manual_eye_annotation_files[manual_file]
-manual_eye_annotations.save(manual_eye_annotation_file, overwrite=True)
+def manually_annotate_run(maxfilter_file):
+    """Open an interactive browser for one run and save its eye annotations.
 
-print(f"Saved {len(manual_eye_annotations)} manual eye annotations to:")
-print("  ", manual_eye_annotation_file)
-print("Descriptions:", sorted(set(manual_eye_annotations.description)))
+    Opens a Qt raw-browser window with annotation mode already active. Marking
+    is done by hand; closing the window blocks execution (via the Qt event
+    loop) until the reviewer is finished, then the manually marked BAD_blink /
+    BAD_eye_movement annotations are extracted and saved for this run only.
+
+    Parameters
+    ----------
+    maxfilter_file : pathlib.Path
+        MaxFiltered FIF file to manually annotate.
+
+    Returns
+    -------
+    dict
+        Summary with the input file, the saved manual eye-annotation file, and
+        how many annotations of each kind were saved.
+    """
+    manual_raw = mne.io.read_raw_fif(maxfilter_file, preload=True, verbose=True)
+
+    # 1. Attach placeholder annotations so the browser's label list is
+    #    pre-populated with both descriptions.
+    placeholders = mne.Annotations(
+        onset=[manual_raw.first_time] * len(custom_labels),
+        duration=[0.0] * len(custom_labels),
+        description=custom_labels,
+        orig_time=manual_raw.annotations.orig_time,
+    )
+    manual_raw.set_annotations(manual_raw.annotations + placeholders)
+
+    fig = manual_raw.plot(
+        picks=manual_plot_channels,
+        n_channels=len(manual_plot_channels),
+        duration=20,
+        scalings=manual_plot_scalings,
+        remove_dc=True,
+        block=False,
+    )
+
+    # 2. Toggle annotation mode on the browser object.
+    fig._toggle_annotation_fig()
+
+    # 3. Spin the Qt event loop until this window is closed.
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    app.exec_()
+
+    manual_eye_annotations = extract_manual_eye_annotations(manual_raw)
+    manual_eye_annotation_file = manual_eye_annotation_files[maxfilter_file]
+    manual_eye_annotations.save(manual_eye_annotation_file, overwrite=True)
+
+    print(f"Saved {len(manual_eye_annotations)} manual eye annotations to:")
+    print("  ", manual_eye_annotation_file)
+    print("Descriptions:", sorted(set(manual_eye_annotations.description)))
+
+    return {
+        "input": str(maxfilter_file),
+        "manual_eye_annotation_file": str(manual_eye_annotation_file),
+        "n_annotations": len(manual_eye_annotations),
+    }
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Interactive manual blink and eye-movement annotation loop
+# -----------------------------------------------------------------------------
+# This replaces the notebook's ``%matplotlib qt`` magic with explicit MNE
+# browser usage, looped over every run configured in
+# annotation.manual_annotation_run_index. For each run: mark BAD_blink and
+# BAD_eye_movement intervals in the browser window, then close it to move on
+# to the next configured run (or finish the loop).
+
+mne.viz.set_browser_backend("qt")
+
+manual_plot_scalings = dict(
+    mag="auto",
+    grad="auto",
+    misc=1.0,
+)
+
+custom_labels = ["BAD_blink", "BAD_eye_movement"]
+
+manual_annotation_summaries = []
+for manual_file in manual_files:
+    print(f"\nManually annotating {manual_file.name}")
+    manual_annotation_summaries.append(manually_annotate_run(manual_file))
+
+print("\nManual annotation summary:")
+for summary in manual_annotation_summaries:
+    print("  ", summary)
 
 
 # %%
@@ -467,10 +523,8 @@ print(raw1.annotations)
 mne.viz.set_browser_backend("qt")
 fig2 = raw1.plot(start=50, block=False)
 
-# 3. Toggle annotation mode on the browser object
 fig2._toggle_annotation_fig()
 
-# 4. Spin the Qt event loop until you close the plot window
 app = QApplication.instance()
 if app is None:
     app = QApplication([])
@@ -490,11 +544,8 @@ scl = dict(misc=1.0)
 eye_picks = mne.pick_channels(raw1.ch_names, include=eye_tracker_channels)
 fig3 = raw1.plot(picks=eye_picks, scalings=scl, start=50, block=False)
 
-
-# 3. Toggle annotation mode on the browser object
 fig3._toggle_annotation_fig()
 
-# 4. Spin the Qt event loop until you close the plot window
 app = QApplication.instance()
 if app is None:
     app = QApplication([])
