@@ -74,16 +74,12 @@ import numpy as np
 import mne
 from mne.preprocessing import annotate_muscle_zscore
 import matplotlib.pyplot as plt
-from qtpy.QtWidgets import QApplication
 
 
 # %%
 # -----------------------------------------------------------------------------
 # Load shared configuration
 # -----------------------------------------------------------------------------
-# All user-facing settings live in config.toml. If ``root`` is relative, it is
-# interpreted relative to the config file so the whole folder can be moved.
-
 script_dir = Path(__file__).resolve().parent
 for candidate_root in (script_dir, *script_dir.parents):
     config_file = candidate_root / "config.toml"
@@ -181,9 +177,6 @@ print("  ", report_file)
 # -----------------------------------------------------------------------------
 # Load first MaxFiltered run
 # -----------------------------------------------------------------------------
-# The notebook uses the first run as the worked example for muscle-threshold
-# inspection and combined annotation review before processing the remaining runs.
-
 first_file = maxfilter_files[0]
 raw1 = mne.io.read_raw_fif(first_file, preload=True, verbose=True)
 print(raw1)
@@ -193,10 +186,6 @@ print(raw1)
 # -----------------------------------------------------------------------------
 # Eye-tracker channel mapping and manual-review settings
 # -----------------------------------------------------------------------------
-# DAD stores eye-tracker analog traces as MISC channels. These channels are
-# plotted with frontal MEG sensors so blinks and eye movements can be marked
-# manually in the MNE raw browser.
-
 left_eye = config["eye_tracker"]["left"]
 right_eye = config["eye_tracker"]["right"]
 left_eye_channels = {
@@ -223,14 +212,8 @@ missing_eye_channels = [ch for ch in eye_tracker_channels if ch not in raw1.ch_n
 if missing_eye_channels:
     raise RuntimeError(f"Missing expected eye-tracker MISC channels: {missing_eye_channels}")
 
-# Set this to True only if you intentionally want the batch step to continue
-# when a run has not been manually reviewed for eye artefacts.
 skip_manual_eye_ann = bool(config["annotation"]["skip_manual_eye_ann"])
 
-# Select the run(s) to inspect manually. This accepts either a single integer
-# (e.g. 3) or a list of integers (e.g. [0, 1, 2, 3]) in config.toml. Use 0 for
-# the first MaxFiltered run, 1 for the second run, and so on. When several
-# runs are configured, a browser window opens for each one in turn.
 _manual_annotation_config = config["annotation"]["manual_annotation_run_index"]
 if isinstance(_manual_annotation_config, int):
     manual_annotation_run_indices = [_manual_annotation_config]
@@ -248,9 +231,6 @@ if invalid_manual_indices:
 
 manual_files = [maxfilter_files[idx] for idx in manual_annotation_run_indices]
 
-# Frontal sensors are useful context because ocular artefacts are strongest at
-# the front of the helmet. These Neuromag sensor groups are intentionally broad
-# enough to show frontal MEG activity without plotting the whole recording.
 frontal_meg_prefixes = (
     "MEG011", "MEG012", "MEG013", "MEG014",
     "MEG021", "MEG022", "MEG023", "MEG024",
@@ -280,27 +260,9 @@ print("Eye-tracker channels:", eye_tracker_channels)
 
 # %%
 # -----------------------------------------------------------------------------
-# Save manual eye annotations for one run
+# Helper Functions
 # -----------------------------------------------------------------------------
-# Only manual blink and eye-movement annotations are exported here. Existing
-# acquisition annotations stay in the raw object and are not duplicated into the
-# manual eye-annotation file.
-
 def extract_manual_eye_annotations(raw):
-    """Return only manually marked blink and eye-movement annotations.
-
-    Parameters
-    ----------
-    raw : mne.io.BaseRaw
-        Raw object after interactive manual annotation.
-
-    Returns
-    -------
-    mne.Annotations
-        Annotation object containing only descriptions whose labels start with
-        ``BAD_blink`` or ``BAD_eye_movement``. If no matching labels exist, an
-        empty annotation object is returned with the run measurement date.
-    """
     keep = [
         index
         for index, description in enumerate(raw.annotations.description)
@@ -318,25 +280,6 @@ def extract_manual_eye_annotations(raw):
 
 
 def load_manual_eye_annotations(maxfilter_file, raw, *, allow_missing=False):
-    """Load manual blink/eye-movement annotations for one MaxFiltered run.
-
-    Parameters
-    ----------
-    maxfilter_file : pathlib.Path
-        MaxFiltered FIF file whose manual eye annotation file should be loaded.
-    raw : mne.io.BaseRaw
-        Raw object used to provide ``meas_date`` when an empty annotation object
-        is allowed for a missing manual file.
-    allow_missing : bool
-        If True, missing manual eye annotations are treated as an intentionally
-        empty review. If False, missing files stop processing so unreviewed runs
-        are not silently accepted.
-
-    Returns
-    -------
-    mne.Annotations
-        Manual blink and eye-movement annotations for this run.
-    """
     manual_eye_file = manual_eye_annotation_files[maxfilter_file]
     if manual_eye_file.exists():
         annotations = mne.read_annotations(manual_eye_file)
@@ -358,28 +301,8 @@ def load_manual_eye_annotations(maxfilter_file, raw, *, allow_missing=False):
 
 
 def manually_annotate_run(maxfilter_file):
-    """Open an interactive browser for one run and save its eye annotations.
-
-    Opens a Qt raw-browser window with annotation mode already active. Marking
-    is done by hand; closing the window blocks execution (via the Qt event
-    loop) until the reviewer is finished, then the manually marked BAD_blink /
-    BAD_eye_movement annotations are extracted and saved for this run only.
-
-    Parameters
-    ----------
-    maxfilter_file : pathlib.Path
-        MaxFiltered FIF file to manually annotate.
-
-    Returns
-    -------
-    dict
-        Summary with the input file, the saved manual eye-annotation file, and
-        how many annotations of each kind were saved.
-    """
     manual_raw = mne.io.read_raw_fif(maxfilter_file, preload=True, verbose=True)
 
-    # 1. Attach placeholder annotations so the browser's label list is
-    #    pre-populated with both descriptions.
     placeholders = mne.Annotations(
         onset=[manual_raw.first_time] * len(custom_labels),
         duration=[0.0] * len(custom_labels),
@@ -388,23 +311,15 @@ def manually_annotate_run(maxfilter_file):
     )
     manual_raw.set_annotations(manual_raw.annotations + placeholders)
 
+    # block=True blocca l'esecuzione fino alla chiusura della finestra Qt
     fig = manual_raw.plot(
         picks=manual_plot_channels,
         n_channels=len(manual_plot_channels),
         duration=20,
         scalings=manual_plot_scalings,
         remove_dc=True,
-        block=False,
+        block=True,
     )
-
-    # 2. Toggle annotation mode on the browser object.
-    fig._toggle_annotation_fig()
-
-    # 3. Spin the Qt event loop until this window is closed.
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    app.exec_()
 
     manual_eye_annotations = extract_manual_eye_annotations(manual_raw)
     manual_eye_annotation_file = manual_eye_annotation_files[maxfilter_file]
@@ -421,188 +336,11 @@ def manually_annotate_run(maxfilter_file):
     }
 
 
-# %%
-# -----------------------------------------------------------------------------
-# Interactive manual blink and eye-movement annotation loop
-# -----------------------------------------------------------------------------
-# This replaces the notebook's ``%matplotlib qt`` magic with explicit MNE
-# browser usage, looped over every run configured in
-# annotation.manual_annotation_run_index. For each run: mark BAD_blink and
-# BAD_eye_movement intervals in the browser window, then close it to move on
-# to the next configured run (or finish the loop).
-
-mne.viz.set_browser_backend("qt")
-
-manual_plot_scalings = dict(
-    mag="auto",
-    grad="auto",
-    misc=1.0,
-)
-
-custom_labels = ["BAD_blink", "BAD_eye_movement"]
-
-manual_annotation_summaries = []
-for manual_file in manual_files:
-    print(f"\nManually annotating {manual_file.name}")
-    manual_annotation_summaries.append(manually_annotate_run(manual_file))
-
-print("\nManual annotation summary:")
-for summary in manual_annotation_summaries:
-    print("  ", summary)
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Automatic muscle artefact annotation for the first run
-# -----------------------------------------------------------------------------
-# Muscle artefacts are detected from magnetometer data filtered in the
-# 110-140 Hz range and z-scored. The threshold follows the notebook default.
-
-threshold_muscle = config["annotation"]["threshold_muscle"]
-annotations_muscle, scores_muscle = annotate_muscle_zscore(
-    raw1,
-    ch_type="mag",
-    threshold=threshold_muscle,
-    min_length_good=0.2,
-    filter_freq=[110, 140],
-)
-print("muscle annotations:", len(annotations_muscle))
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Report muscle z-score threshold check
-# -----------------------------------------------------------------------------
-# This replaces the notebook's inline Matplotlib plot. The threshold line and
-# scores are saved into the subject-specific HTML report.
-
-fig1, ax = plt.subplots(figsize=(14, 4))
-ax.plot(raw1.times, scores_muscle, linewidth=0.5)
-ax.axhline(y=threshold_muscle, color="r")
-ax.set(
-    xlabel="time (s)",
-    ylabel="z-score",
-    title=f"Muscle activity (threshold = {threshold_muscle})",
-)
-fig1.tight_layout()
-report.add_figure(
-    fig1,
-    title=f"Muscle z-score threshold check - {first_file.name}",
-    section="Muscle artefacts",
-)
-plt.close(fig1)
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Combine annotations in the first-run raw object
-# -----------------------------------------------------------------------------
-# set_annotations() replaces the current annotations, so the existing acquisition
-# annotations are added explicitly alongside manual eye and muscle annotations.
-
-annotations_event = raw1.annotations
-annotations_manual_eye = load_manual_eye_annotations(
-    first_file,
-    raw1,
-    allow_missing=skip_manual_eye_ann,
-)
-raw1.set_annotations(
-    annotations_event + annotations_manual_eye + annotations_muscle
-)
-
-print(raw1.annotations)
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Interactive inspection of all annotations
-# -----------------------------------------------------------------------------
-# This browser mirrors the notebook review cell and lets the user inspect the
-# combined event, manual eye, and muscle annotations before saving.
-
-mne.viz.set_browser_backend("qt")
-fig2 = raw1.plot(start=50, block=False)
-
-fig2._toggle_annotation_fig()
-
-app = QApplication.instance()
-if app is None:
-    app = QApplication([])
-app.exec_()
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Interactive inspection of eye-tracker analog channels
-# -----------------------------------------------------------------------------
-# Display only the configured MISC eye channels so blink and eye-movement labels
-# can be checked against the analog traces.
-
-mne.viz.set_browser_backend("qt")
-
-scl = dict(misc=1.0)
-eye_picks = mne.pick_channels(raw1.ch_names, include=eye_tracker_channels)
-fig3 = raw1.plot(picks=eye_picks, scalings=scl, start=50, block=False)
-
-fig3._toggle_annotation_fig()
-
-app = QApplication.instance()
-if app is None:
-    app = QApplication([])
-app.exec_()
-
-# %%
-# -----------------------------------------------------------------------------
-# Save annotated first run
-# -----------------------------------------------------------------------------
-# The annotated Raw FIF and a CSV copy of the annotations are saved separately so
-# downstream scripts can use the FIF while humans can inspect the CSV.
-
-raw1.save(annotation_files[first_file], overwrite=True)
-raw1.annotations.save(annotation_csv_files[first_file], overwrite=True)
-print("Saved", annotation_files[first_file])
-print("Saved", annotation_csv_files[first_file])
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Batch annotation helper for remaining runs
-# -----------------------------------------------------------------------------
-# Manual eye annotations are loaded from the files saved during the manual-review
-# pass. Muscle annotations are recomputed automatically for each run.
-
 def count_annotations_with_prefix(annotations, prefix):
-    """Count annotations whose description starts with a given prefix.
-
-    Parameters
-    ----------
-    annotations : mne.Annotations
-        Annotation object to count.
-    prefix : str
-        Prefix that accepted annotation descriptions must start with.
-
-    Returns
-    -------
-    int
-        Number of matching annotation descriptions.
-    """
     return sum(description.startswith(prefix) for description in annotations.description)
 
 
 def annotate_one_run(maxfilter_file):
-    """Load one MaxFiltered run, add manual eye and muscle annotations, and save it.
-
-    Parameters
-    ----------
-    maxfilter_file : pathlib.Path
-        MaxFiltered FIF file to annotate.
-
-    Returns
-    -------
-    dict
-        Summary of input, output, manual eye annotation file, and annotation
-        counts for blink, eye-movement, and muscle artefacts.
-    """
     raw = mne.io.read_raw_fif(maxfilter_file, preload=True, verbose=True)
 
     annotations_manual_eye = load_manual_eye_annotations(
@@ -610,6 +348,7 @@ def annotate_one_run(maxfilter_file):
         raw,
         allow_missing=skip_manual_eye_ann,
     )
+    threshold_muscle = config["annotation"]["threshold_muscle"]
     annotations_muscle, _ = annotate_muscle_zscore(
         raw,
         ch_type="mag",
@@ -638,6 +377,121 @@ def annotate_one_run(maxfilter_file):
     }
 
 
+# %%
+# -----------------------------------------------------------------------------
+# Interactive manual blink and eye-movement annotation loop
+# -----------------------------------------------------------------------------
+mne.viz.set_browser_backend("qt")
+
+manual_plot_scalings = dict(
+    mag="auto",
+    grad="auto",
+    misc=1.0,
+)
+
+custom_labels = ["BAD_blink", "BAD_eye_movement"]
+
+manual_annotation_summaries = []
+for manual_file in manual_files:
+    print(f"\nManually annotating {manual_file.name}")
+    manual_annotation_summaries.append(manually_annotate_run(manual_file))
+
+print("\nManual annotation summary:")
+for summary in manual_annotation_summaries:
+    print("  ", summary)
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Automatic muscle artefact annotation & Report generation
+# -----------------------------------------------------------------------------
+threshold_muscle = config["annotation"]["threshold_muscle"]
+
+# Calcolo muscolare per il primo run
+annotations_muscle_first, scores_muscle_first = annotate_muscle_zscore(
+    raw1,
+    ch_type="mag",
+    threshold=threshold_muscle,
+    min_length_good=0.2,
+    filter_freq=[110, 140],
+)
+
+# Popola il report MNE con i grafici di tutti i run
+for file in maxfilter_files:
+    raw_temp = mne.io.read_raw_fif(file, preload=True, verbose=False)
+    _, scores_m = annotate_muscle_zscore(
+        raw_temp,
+        ch_type="mag",
+        threshold=threshold_muscle,
+        min_length_good=0.2,
+        filter_freq=[110, 140],
+    )
+
+    fig1, ax = plt.subplots(figsize=(14, 4))
+    ax.plot(raw_temp.times, scores_m, linewidth=0.5)
+    ax.axhline(y=threshold_muscle, color="r")
+    ax.set(
+        xlabel="time (s)",
+        ylabel="z-score",
+        title=f"Muscle activity (threshold = {threshold_muscle}) - {file.name}",
+    )
+    fig1.tight_layout()
+    report.add_figure(
+        fig1,
+        title=f"Muscle z-score threshold check - {file.name}",
+        section="Muscle artefacts",
+    )
+    plt.close(fig1)
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Combine annotations in the first-run raw object
+# -----------------------------------------------------------------------------
+annotations_event = raw1.annotations
+annotations_manual_eye = load_manual_eye_annotations(
+    first_file,
+    raw1,
+    allow_missing=skip_manual_eye_ann,
+)
+raw1.set_annotations(
+    annotations_event + annotations_manual_eye + annotations_muscle_first
+)
+
+print(raw1.annotations)
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Interactive inspection of all annotations
+# -----------------------------------------------------------------------------
+mne.viz.set_browser_backend("qt")
+fig2 = raw1.plot(start=50, block=True)
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Interactive inspection of eye-tracker analog channels
+# -----------------------------------------------------------------------------
+scl = dict(misc=1.0)
+eye_picks = mne.pick_channels(raw1.ch_names, include=eye_tracker_channels)
+fig3 = raw1.plot(picks=eye_picks, scalings=scl, start=50, block=True)
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Save annotated first run
+# -----------------------------------------------------------------------------
+raw1.save(annotation_files[first_file], overwrite=True)
+raw1.annotations.save(annotation_csv_files[first_file], overwrite=True)
+print("Saved", annotation_files[first_file])
+print("Saved", annotation_csv_files[first_file])
+
+
+# %%
+# -----------------------------------------------------------------------------
+# Batch annotation helper for remaining runs
+# -----------------------------------------------------------------------------
 run_summaries = []
 for maxfilter_file in maxfilter_files[1:]:
     print(f"\nAnnotating {maxfilter_file.name}")
@@ -650,8 +504,5 @@ print(run_summaries)
 # -----------------------------------------------------------------------------
 # Save the MNE report
 # -----------------------------------------------------------------------------
-# The report collects non-interactive diagnostics from this notebook conversion.
-# Interactive manual-review browser windows remain part of the script workflow.
-
 report.save(report_file, overwrite=True)
 print("Saved report", report_file)
