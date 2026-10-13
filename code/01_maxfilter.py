@@ -58,6 +58,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import mne
 mne.viz.set_browser_backend("matplotlib")
+from mne_bids_pipeline._viz import plot_auto_scores
 
 # %%
 # -----------------------------------------------------------------------------
@@ -183,6 +184,23 @@ for raw_file, raw in raws.items():
 # Each run is inspected independently, then the union of noisy and flat channels
 # is applied to every run so the channel basis is consistent downstream.
 
+def _chs_html(chs: list[str]) -> str:
+    """Generate HTML representation of channel list."""
+    if not chs:
+        return "<p><em>None</em></p>"
+    else:
+        # making it a badge decreases text size, so we bump it back up by making
+        # it h5
+        return (
+            "<h5>\n"
+            + "\n".join(
+                '  <span class="badge bg-secondary rounded-pill float-none me-1">'
+                + f'<code class="badge">{ch}</code></span>'
+                for ch in chs
+            )
+            + "\n</h5>"
+        )
+
 detected_bads = {}
 for raw_file, raw in raws.items():
     print(f"\nDetecting bad channels in {raw_file.name}")
@@ -205,6 +223,27 @@ for raw_file, raw in raws.items():
 
     print("noisy =", auto_noisy_chs)
     print("flat  =", auto_flat_chs)
+
+    text_html = (
+        '<hr>\n<p class="mb-0">Automatically detected noisy channels:</p>\n'
+        f"{_chs_html(auto_noisy_chs)}"
+    )
+    text_html += (
+        '<hr>\n<p class="mb-0">Automatically detected flat channels:</p>\n'
+        f"{_chs_html(auto_flat_chs)}"
+    )
+
+report.add_html(text_html, title="Bad-channel detection", section="Bad channels")
+figs = plot_auto_scores(auto_scores, ch_types = ["meg"])
+report.add_figure(
+    fig=figs,
+    caption=["Automatically detected bad-channel scores", "Automatically detected flat-channel scores"],
+    section="Data quality",
+    title="Bad-channel detection",
+    replace=True,
+)
+for fig in figs:
+    plt.close(fig)
 
 union_bad_channels = sorted({
     ch
@@ -321,37 +360,97 @@ for raw_file, raw in raws.items():
 head_origin_dev = {}
 
 for raw_file in raw_files:
+    raw = raws[raw_file]
     # Check and set identity transform if dev_head_t is missing
-    if raws[raw_file].info.get("dev_head_t") is None:
-        #Added by FB
-        raws[raw_file].info['dev_head_t'] = mne.transforms.Transform('meg', 'head', np.eye(4))
-        origin=(0., 0., 0.)
-    
-    dev_head_t = raws[raw_file].info["dev_head_t"]
-        # info["dev_head_t"] maps device -> head. Invert it so the translation is
-        # the head origin expressed in device coordinates.
-    head_dev_t = mne.transforms.invert_transform(dev_head_t)
-    head_origin_dev[raw_file] = head_dev_t["trans"][:3, 3]
-    origin=head_origin_dev[raw_file] #Added by FB
+    if raw.info.get("dev_head_t") is None:
+        # Added by FB
+        raw.info["dev_head_t"] = mne.transforms.Transform(
+            "meg", "head", np.eye(4)
+        )
+        origin = (0., 0., 0.)
+    else:
+        dev_head_t = raw.info["dev_head_t"]
+        # info["dev_head_t"] maps device -> head. Invert it so the
+        # translation is the head origin expressed in device coordinates.
+        head_dev_t = mne.transforms.invert_transform(dev_head_t)
+        head_origin_dev[raw_file] = head_dev_t["trans"][:3, 3]
+        origin = head_origin_dev[raw_file]#Added by FB
+    try:
+        chpi_amplitudes = mne.chpi.compute_chpi_amplitudes(
+            raw,
+            t_step_min=0.01,
+            t_window="auto",
+        )
 
-head_positions = np.vstack([head_origin_dev[raw_file] for raw_file in raw_files])
-mean_head_position = head_positions.mean(axis=0)
+        snr_dict = mne.chpi.compute_chpi_snr(
+            raw,
+            t_step_min=0.01,
+            t_window="auto",
+        )
 
-distance_to_mean = {
-    raw_file: np.linalg.norm(head_origin_dev[raw_file] - mean_head_position)
-    for raw_file in raw_files
-}
+        chpi_locs = mne.chpi.compute_chpi_locs(
+            raw.info, chpi_amplitudes
+        )
 
-destination_file = min(distance_to_mean, key=distance_to_mean.get)
-destination = raws[destination_file].info["dev_head_t"]
+        head_pos = mne.chpi.compute_head_pos(
+            raw.info,
+            chpi_locs,
+            gof_limit=0.98,
+            dist_limit=0.005,
+        )
 
-print("Average head origin in device coordinates [m]:", mean_head_position)
-print("\nDistance from average head position:")
-for raw_file in raw_files:
-    print(f"{raw_file.name}: {distance_to_mean[raw_file] * 1000:.2f} mm")
+        output_file = deriv_dir / f"{raw_file.stem}_headpos.pos"
+        mne.chpi.write_head_pos(output_file, head_pos)
 
-print("\nCommon destination run:", destination_file.name)
-print(destination)
+        print(f"Head position saved: {output_file}")
+
+    except Exception as e:
+        print(
+            "No cHPI data found or error in computing head position for",
+            raw_file.name,
+        )
+        print(f"{type(e).__name__}: {e}")
+        
+valid_raw_files = [
+    raw_file for raw_file in raw_files
+    if raw_file in head_origin_dev
+]
+
+missing_raw_files = [
+    raw_file for raw_file in raw_files
+    if raw_file not in head_origin_dev
+]
+
+print(f"Files with head-position estimates: {len(valid_raw_files)}")
+print(f"Files without estimates: {len(missing_raw_files)}")
+
+for raw_file in missing_raw_files:
+    print("Missing:", raw_file)
+
+#if not valid_raw_files:
+#    raise RuntimeError("No files have valid head-position estimates.")
+#
+#head_positions = np.vstack([
+#    head_origin_dev[raw_file] for raw_file in valid_raw_files
+#])
+#
+#mean_head_position = head_positions.mean(axis=0)
+#
+#distance_to_mean = {
+#    raw_file: np.linalg.norm(head_origin_dev[raw_file] - mean_head_position)
+#    for raw_file in raw_files
+#}
+
+#destination_file = min(distance_to_mean, key=distance_to_mean.get)
+#destination = raws[destination_file].info["dev_head_t"]
+
+#print("Average head origin in device coordinates [m]:", mean_head_position)
+#print("\nDistance from average head position:")
+#for raw_file in raw_files:
+#    print(f"{raw_file.name}: {distance_to_mean[raw_file] * 1000:.2f} mm")
+#
+#print("\nCommon destination run:", destination_file.name)
+#print(destination)
 
 # %%
 # -----------------------------------------------------------------------------
@@ -455,6 +554,23 @@ for raw_file, raw_sss in raws_sss.items():
     plt.close(fig)
 
 # %%
+def _chs_html(chs: list[str]) -> str:
+    """Generate HTML representation of channel list."""
+    if not chs:
+        return "<p><em>None</em></p>"
+    else:
+        # making it a badge decreases text size, so we bump it back up by making
+        # it h5
+        return (
+            "<h5>\n"
+            + "\n".join(
+                '  <span class="badge bg-secondary rounded-pill float-none me-1">'
+                + f'<code class="badge">{ch}</code></span>'
+                for ch in chs
+            )
+            + "\n</h5>"
+        )
+
 # -----------------------------------------------------------------------------
 # Save the MNE report
 # -----------------------------------------------------------------------------
