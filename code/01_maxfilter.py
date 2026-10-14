@@ -59,6 +59,8 @@ import matplotlib.pyplot as plt
 import mne
 mne.viz.set_browser_backend("matplotlib")
 from mne_bids_pipeline._viz import plot_auto_scores
+from mne_bids_pipeline._report import _add_raw, _get_prefix_tags, _open_report
+from mne_bids import BIDSPath
 
 # %%
 # -----------------------------------------------------------------------------
@@ -244,7 +246,7 @@ report.add_figure(
 )
 for fig in figs:
     plt.close(fig)
-
+    
 union_bad_channels = sorted({
     ch
     for run_bads in detected_bads.values()
@@ -410,7 +412,13 @@ for raw_file in raw_files:
             raw_file.name,
         )
         print(f"{type(e).__name__}: {e}")
-        
+
+    report.add_raw(
+        raw=raw,
+        title=f"Raw - {raw_file.name}",
+        tags=("data-quality",),
+    )
+
 valid_raw_files = [
     raw_file for raw_file in raw_files
     if raw_file in head_origin_dev
@@ -485,6 +493,12 @@ for raw_file, raw in raws.items():
             origin=origin,
             coord_frame = config.get("coord_frame", "meg")
             )
+        
+    report.add_raw(
+        raw=raws_sss[raw_file],
+        title=f"Maxwell filtered - {raw_file.name}",
+        tags=("data-quality",),
+    )
     # %%
     # -----------------------------------------------------------------------------
     # Report each-run raw power spectrum
@@ -534,7 +548,13 @@ for raw_file, raw_sss in raws_sss.items():
     )
     output_file = sss_files[raw_file]
     raw_sss.save(output_file, overwrite=True)
-    print("Saved", output_file)    
+    print("Saved", output_file)  
+
+    report.add_raw(
+        raw=raws_sss[raw_file],
+        title=f"Notched - {raw_file.name}",
+        tags=("data-quality",),
+    )  
 
     # %% Added by FB to show notched data
     # -----------------------------------------------------------------------------
