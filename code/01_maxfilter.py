@@ -54,9 +54,13 @@ import matplotlib
 # Use a non-interactive backend so figures can be captured into the report when
 # the script is run outside a notebook session.
 matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import mne
-
+mne.viz.set_browser_backend("matplotlib")
+from mne_bids_pipeline._viz import plot_auto_scores
+from mne_bids_pipeline._report import _add_raw, _get_prefix_tags, _open_report
+from mne_bids import BIDSPath
 
 # %%
 # -----------------------------------------------------------------------------
@@ -182,6 +186,23 @@ for raw_file, raw in raws.items():
 # Each run is inspected independently, then the union of noisy and flat channels
 # is applied to every run so the channel basis is consistent downstream.
 
+def _chs_html(chs: list[str]) -> str:
+    """Generate HTML representation of channel list."""
+    if not chs:
+        return "<p><em>None</em></p>"
+    else:
+        # making it a badge decreases text size, so we bump it back up by making
+        # it h5
+        return (
+            "<h5>\n"
+            + "\n".join(
+                '  <span class="badge bg-secondary rounded-pill float-none me-1">'
+                + f'<code class="badge">{ch}</code></span>'
+                for ch in chs
+            )
+            + "\n</h5>"
+        )
+
 detected_bads = {}
 for raw_file, raw in raws.items():
     print(f"\nDetecting bad channels in {raw_file.name}")
@@ -194,6 +215,7 @@ for raw_file, raw in raws.items():
         calibration=str(calibration_file),
         return_scores=True,
         verbose=True,
+        coord_frame = config.get("coord_frame", "meg")
     )
 
     detected_bads[raw_file] = {
@@ -204,6 +226,27 @@ for raw_file, raw in raws.items():
     print("noisy =", auto_noisy_chs)
     print("flat  =", auto_flat_chs)
 
+    text_html = (
+        '<hr>\n<p class="mb-0">Automatically detected noisy channels:</p>\n'
+        f"{_chs_html(auto_noisy_chs)}"
+    )
+    text_html += (
+        '<hr>\n<p class="mb-0">Automatically detected flat channels:</p>\n'
+        f"{_chs_html(auto_flat_chs)}"
+    )
+
+report.add_html(text_html, title="Bad-channel detection", section="Bad channels")
+figs = plot_auto_scores(auto_scores, ch_types = ["meg"])
+report.add_figure(
+    fig=figs,
+    caption=["Automatically detected bad-channel scores", "Automatically detected flat-channel scores"],
+    section="Data quality",
+    title="Bad-channel detection",
+    replace=True,
+)
+for fig in figs:
+    plt.close(fig)
+    
 union_bad_channels = sorted({
     ch
     for run_bads in detected_bads.values()
@@ -269,7 +312,7 @@ if example_bad_channels:
     temp_psd = raw_bad_preview.compute_psd(
         method="welch",
         fmin=1,
-        fmax=60,
+        fmax=200,
         n_fft=min(n_fft, raw_bad_preview.n_times),
         n_overlap=min(int(n_fft / 2), max(raw_bad_preview.n_times - 1, 0)),
     )
@@ -319,34 +362,103 @@ for raw_file, raw in raws.items():
 head_origin_dev = {}
 
 for raw_file in raw_files:
-    dev_head_t = raws[raw_file].info.get("dev_head_t")
-    if dev_head_t is None:
-        raise RuntimeError(f"Missing dev_head_t for {raw_file.name}")
+    raw = raws[raw_file]
+    # Check and set identity transform if dev_head_t is missing
+    if raw.info.get("dev_head_t") is None:
+        # Added by FB
+        raw.info["dev_head_t"] = mne.transforms.Transform(
+            "meg", "head", np.eye(4)
+        )
+        origin = (0., 0., 0.)
+    else:
+        dev_head_t = raw.info["dev_head_t"]
+        # info["dev_head_t"] maps device -> head. Invert it so the
+        # translation is the head origin expressed in device coordinates.
+        head_dev_t = mne.transforms.invert_transform(dev_head_t)
+        head_origin_dev[raw_file] = head_dev_t["trans"][:3, 3]
+        origin = head_origin_dev[raw_file]#Added by FB
+    try:
+        chpi_amplitudes = mne.chpi.compute_chpi_amplitudes(
+            raw,
+            t_step_min=0.01,
+            t_window="auto",
+        )
 
-    # info["dev_head_t"] maps device -> head. Invert it so the translation is
-    # the head origin expressed in device coordinates.
-    head_dev_t = mne.transforms.invert_transform(dev_head_t)
-    head_origin_dev[raw_file] = head_dev_t["trans"][:3, 3]
+        snr_dict = mne.chpi.compute_chpi_snr(
+            raw,
+            t_step_min=0.01,
+            t_window="auto",
+        )
 
-head_positions = np.vstack([head_origin_dev[raw_file] for raw_file in raw_files])
-mean_head_position = head_positions.mean(axis=0)
+        chpi_locs = mne.chpi.compute_chpi_locs(
+            raw.info, chpi_amplitudes
+        )
 
-distance_to_mean = {
-    raw_file: np.linalg.norm(head_origin_dev[raw_file] - mean_head_position)
-    for raw_file in raw_files
-}
+        head_pos = mne.chpi.compute_head_pos(
+            raw.info,
+            chpi_locs,
+            gof_limit=0.98,
+            dist_limit=0.005,
+        )
 
-destination_file = min(distance_to_mean, key=distance_to_mean.get)
-destination = raws[destination_file].info["dev_head_t"]
+        output_file = deriv_dir / f"{raw_file.stem}_headpos.pos"
+        mne.chpi.write_head_pos(output_file, head_pos)
 
-print("Average head origin in device coordinates [m]:", mean_head_position)
-print("\nDistance from average head position:")
-for raw_file in raw_files:
-    print(f"{raw_file.name}: {distance_to_mean[raw_file] * 1000:.2f} mm")
+        print(f"Head position saved: {output_file}")
 
-print("\nCommon destination run:", destination_file.name)
-print(destination)
+    except Exception as e:
+        print(
+            "No cHPI data found or error in computing head position for",
+            raw_file.name,
+        )
+        print(f"{type(e).__name__}: {e}")
 
+    report.add_raw(
+        raw=raw,
+        title=f"Raw - {raw_file.name}",
+        tags=("data-quality",),
+    )
+
+valid_raw_files = [
+    raw_file for raw_file in raw_files
+    if raw_file in head_origin_dev
+]
+
+missing_raw_files = [
+    raw_file for raw_file in raw_files
+    if raw_file not in head_origin_dev
+]
+
+print(f"Files with head-position estimates: {len(valid_raw_files)}")
+print(f"Files without estimates: {len(missing_raw_files)}")
+
+for raw_file in missing_raw_files:
+    print("Missing:", raw_file)
+
+#if not valid_raw_files:
+#    raise RuntimeError("No files have valid head-position estimates.")
+#
+#head_positions = np.vstack([
+#    head_origin_dev[raw_file] for raw_file in valid_raw_files
+#])
+#
+#mean_head_position = head_positions.mean(axis=0)
+#
+#distance_to_mean = {
+#    raw_file: np.linalg.norm(head_origin_dev[raw_file] - mean_head_position)
+#    for raw_file in raw_files
+#}
+
+#destination_file = min(distance_to_mean, key=distance_to_mean.get)
+#destination = raws[destination_file].info["dev_head_t"]
+
+#print("Average head origin in device coordinates [m]:", mean_head_position)
+#print("\nDistance from average head position:")
+#for raw_file in raw_files:
+#    print(f"{raw_file.name}: {distance_to_mean[raw_file] * 1000:.2f} mm")
+#
+#print("\nCommon destination run:", destination_file.name)
+#print(destination)
 
 # %%
 # -----------------------------------------------------------------------------
@@ -358,56 +470,66 @@ print(destination)
 raws_sss = {}
 for raw_file, raw in raws.items():
     print(f"\nApplying Maxwell filtering to {raw_file.name}")
-    raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
-        raw,
-        cross_talk=str(crosstalk_file),
-        calibration=str(calibration_file),
-        destination=destination,
-        st_duration=None,
-        st_correlation=0.98,
-        verbose=True,
+    if config.get("coord_frame", "meg") == "head":
+        raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
+            raw,
+            cross_talk=str(crosstalk_file),
+            calibration=str(calibration_file),
+            destination=destination,
+            st_duration=None,
+            st_correlation=0.98,
+            verbose=True,
+            origin=origin,
+            coord_frame = config.get("coord_frame", "meg")
+            )
+    else:
+        raws_sss[raw_file] = mne.preprocessing.maxwell_filter(
+            raw,
+            cross_talk=str(crosstalk_file),
+            calibration=str(calibration_file),
+            st_duration=None,
+            st_correlation=0.98,
+            verbose=True,
+            origin=origin,
+            coord_frame = config.get("coord_frame", "meg")
+            )
+        
+    report.add_raw(
+        raw=raws_sss[raw_file],
+        title=f"Maxwell filtered - {raw_file.name}",
+        tags=("data-quality",),
     )
+    # %%
+    # -----------------------------------------------------------------------------
+    # Report each-run raw power spectrum
+    # -----------------------------------------------------------------------------
+    # This replaces the notebook's inline ``%matplotlib inline`` PSD display for each acquisition run.
+    fig = raws[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws[raw_file].n_times)).plot(
+        show=False
+    )
+    report.add_figure(
+        fig,
+        title=f"Raw spectra before Maxwell filtering - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
-print("\nFinished Maxwell filtering for all runs.")
+    # %%
+    # -----------------------------------------------------------------------------
+    # Report Maxwell-filtered power spectrum
+    # -----------------------------------------------------------------------------
+    # Capture the post-SSS PSD so the report contains the before/after comparison
+    # that was previously inspected inline in the notebook.
 
-
-# %%
-# -----------------------------------------------------------------------------
-# Report first-run raw power spectrum
-# -----------------------------------------------------------------------------
-# This replaces the notebook's inline ``%matplotlib inline`` PSD display for the
-# first raw acquisition run.
-
-first_raw = raws[first_raw_file]
-fig = first_raw.compute_psd(fmax=60, n_fft=min(1000, first_raw.n_times)).plot(
-    show=False
-)
-report.add_figure(
-    fig,
-    title=f"Raw spectra before Maxwell filtering - {first_raw_file.name}",
-    section="PSD comparison",
-)
-plt.close(fig)
-
-
-# %%
-# -----------------------------------------------------------------------------
-# Report first-run Maxwell-filtered power spectrum
-# -----------------------------------------------------------------------------
-# Capture the post-SSS PSD so the report contains the before/after comparison
-# that was previously inspected inline in the notebook.
-
-first_sss = raws_sss[first_raw_file]
-fig = first_sss.compute_psd(fmax=60, n_fft=min(1000, first_sss.n_times)).plot(
-    show=False
-)
-report.add_figure(
-    fig,
-    title=f"Maxwell-filtered spectra - {first_raw_file.name}",
-    section="PSD comparison",
-)
-plt.close(fig)
-
+    fig = raws_sss[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws_sss[raw_file].n_times)).plot(
+        show=False
+    )
+    report.add_figure(
+        fig,
+        title=f"Maxwell-filtered spectra - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
 # %%
 # -----------------------------------------------------------------------------
@@ -417,12 +539,58 @@ plt.close(fig)
 # ``desc-maxfilter`` label and is saved under the configured derivatives root.
 
 for raw_file, raw_sss in raws_sss.items():
+    # Added by FB
+    print(f"\nApplying Notch filtering at 50 Hz to {raw_file.name}")
+    raw_sss.notch_filter(
+    freqs=50,
+    n_jobs=1,
+    method='spectrum_fit', #added by FB
+    )
     output_file = sss_files[raw_file]
     raw_sss.save(output_file, overwrite=True)
-    print("Saved", output_file)
+    print("Saved", output_file)  
 
+    report.add_raw(
+        raw=raws_sss[raw_file],
+        title=f"Notched - {raw_file.name}",
+        tags=("data-quality",),
+    )  
+
+    # %% Added by FB to show notched data
+    # -----------------------------------------------------------------------------
+    # Report Notched power spectrum
+    # -----------------------------------------------------------------------------
+    # Capture the post-Notch PSD so the report contains the before/after comparison
+    # that was previously inspected inline in the notebook.
+
+    fig = raws_sss[raw_file].compute_psd(fmax=200, n_fft=min(1000, raws_sss[raw_file].n_times)).plot(
+        show=False
+    )
+    report.add_figure(
+        fig,
+        title=f"Notched-filtered spectra - {raw_file.name}",
+        section="PSD comparison",
+    )
+    plt.close(fig)
 
 # %%
+def _chs_html(chs: list[str]) -> str:
+    """Generate HTML representation of channel list."""
+    if not chs:
+        return "<p><em>None</em></p>"
+    else:
+        # making it a badge decreases text size, so we bump it back up by making
+        # it h5
+        return (
+            "<h5>\n"
+            + "\n".join(
+                '  <span class="badge bg-secondary rounded-pill float-none me-1">'
+                + f'<code class="badge">{ch}</code></span>'
+                for ch in chs
+            )
+            + "\n</h5>"
+        )
+
 # -----------------------------------------------------------------------------
 # Save the MNE report
 # -----------------------------------------------------------------------------
